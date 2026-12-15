@@ -10,7 +10,8 @@ from px4_msgs.msg import (
     VehicleAttitudeSetpoint,
     VehicleAttitude,
     VehicleLocalPosition,
-    VehicleAcceleration
+    VehicleAcceleration,
+    HomePosition as Px4HomePosition
 )
 import time
 import traceback
@@ -38,24 +39,19 @@ from px4_dive_recovery.dive_controller import (
 )
 
 
-class NodeState(Enum): ### Aracın kalkışın hangi aşamasında olduğunu belirten Enum sınıf
+class NodeState(Enum): ### Aracın görevin hangi aşamasında olduğunu belirten Enum sınıf
     INIT = 0 ### Node oluşturuldu
-    CHECKING_GPS = 1 ### Uçuş öncesi GPS kontrolü
-    SENDING_ARM_COMMAND = 2 ### ARM komutu gönderiliyor
-    AWAITING_ARM_ACK = 3 ## ARM komutunun kabul edilmesi bekleniyor
-    SENDING_TAKEOFF_COMMAND = 4 ### TAKEOFF komutu gönderiliyor
-    AWAITING_TAKEOFF_ACK = 5 ### TAKEOFF komutunun kabul edilmesi bekleniyor
-    AWAITING_TAKEOFF = 6 ### Hedef irtifaya ulaşılması bekleniyor
-    TRANSITION_TO_OFFBOARD = 7 ### Offboard moda geçiş komutu gönderiliyor
-    AWAITING_TRANSITON_ACK = 8 ### Offboard moda geçiş komutunun kabul edilmesi bekleniyor
-    FLYING_TO_KAMIKAZE_POINT = 9 ### Kamikaze başlangıç noktasına gidiliyor
-    DIVING = 10 ### Dalış başlatılıyor
-    RECOVERY = 11 ### Kaçış başlatılıyor
-    CLIMBING_TO_SAFE_ALT = 12 ### Güvenli irtifaya çıkılıyor
-    PREPARE_LOITER = 13
-    SENDING_LOTER_COMMAND = 14 ### Görev bitti loiter komutu gönderiliyor
-    AWAITING_LOTER_ACK = 15 ### LOTER komutunun kabul edilmesi bekleniyor
-    COMPLETED = 16
+    CHECKING_GPS = 1 ### Uçuş öncesi GPS ve Home kontrolü
+    TRANSITION_TO_OFFBOARD = 2 ### Offboard moda geçiş komutu gönderiliyor
+    AWAITING_TRANSITON_ACK = 3 ### Offboard moda geçiş komutunun kabul edilmesi bekleniyor
+    FLYING_TO_KAMIKAZE_POINT = 4 ### Kamikaze başlangıç noktasına gidiliyor
+    DIVING = 5 ### Dalış başlatılıyor
+    RECOVERY = 6 ### Kaçış başlatılıyor
+    CLIMBING_TO_SAFE_ALT = 7 ### Güvenli irtifaya çıkılıyor
+    PREPARE_LOITER = 8
+    SENDING_LOTER_COMMAND = 9 ### Görev bitti loiter komutu gönderiliyor
+    AWAITING_LOTER_ACK = 10 ### LOTER komutunun kabul edilmesi bekleniyor
+    COMPLETED = 11
     ERROR = -1 ### Kritik Hata
 
 
@@ -64,10 +60,6 @@ class Kamikaze(Node):
 
         super().__init__("standalone_kamikaze_node")
 
-        ### Hedeflenen yükselme miktarını almak için parametre(metre cinsinden ve göreli(kalkış noktasına göre))
-        self.declare_parameter("target_takeoff_height", 60.0)
-        ### Minimum tırmanma açısı için parametre
-        self.declare_parameter("min_takeoff_pitch", 18.0)
         ### QR'ın konumu
         self.declare_parameter("qr_lat", 0.0)
         self.declare_parameter("qr_lon", 0.0)
@@ -122,6 +114,13 @@ class Kamikaze(Node):
             self.vehicle_global_position_sub_callback,
             qos_profile_sensor_data
         )
+        ### PX4 pist (Home) konumu için sub
+        self.home_position_sub = self.create_subscription(
+            Px4HomePosition,
+            '/fmu/out/home_position',
+            self.home_position_sub_callback,
+            qos_profile_sensor_data
+        )
         ### Hız kontrolü sub
         self.vehicle_local_position_sub = self.create_subscription(
             VehicleLocalPosition,
@@ -153,20 +152,6 @@ class Kamikaze(Node):
             qos_profile_sensor_data
         )
 
-        ### metre cinsinden hedeflenen yükselme miktarını parametreden alıyoruz
-        ### Paylance hata verdiği için None kontrolü. Normalde gerek yok
-        param = self.get_parameter("target_takeoff_height").value
-        if param is None:
-            self.target_height = 40.0
-        else:
-            self.target_height = float(param)
-        ### derece cinsinden minimum tırmanma açısını parametre olarak alıyoruz
-        param = self.get_parameter("min_takeoff_pitch").value
-        if param is None:
-            self.min_takeoff_pitch = 18.0
-        else:
-            self.min_takeoff_pitch = float(param)
-
         ### QR'ın koordinatlarını parametre olarak alıyoruz
         param = self.get_parameter("qr_lat").value
         if param is None:
@@ -179,9 +164,8 @@ class Kamikaze(Node):
         else:
             self.qr_lon = float(param)
 
-        self.target_altitude_amsl = 0.0 ### deniz seviyesine göre hedef irtifa
-
         self.diving_yaw = 0.0
+        self.has_gps_fix = False
         ### Node'un hangi durumda olduğunu tutan değişken
         self.node_state = NodeState.INIT ### Node'u INIT oalrak başlatıyoruz
         ### kalkış sabitlerini tutan veri yapısı
@@ -254,55 +238,40 @@ class Kamikaze(Node):
             match(self.node_state):
 
                 case NodeState.INIT:
-                    self.get_logger().info("Node başlatıldı, GPS verisi bekleniyor...")
+                    self.get_logger().info("Node başlatıldı, GPS ve Home verisi bekleniyor...")
                     self.node_state = NodeState.CHECKING_GPS
 
                 case NodeState.CHECKING_GPS:
-                    if self.home_position is not None:
-                        ### hedeflenen yükselme miktarına göre hedef irtifa (global) hesabı
-                        self.target_altitude_amsl = self.home_position.start_pos_alt_amsl + self.target_height
+                    if self.home_position is not None and self.has_gps_fix:
                         self.diving_pos = self.controller.compute_diving_pos(
                             self.home_position,
                             self.vehicle_state,
                             self.qr_lat,
                             self.qr_lon
                         )
-                        self.get_logger().info(
-                            f"Hedef İrtifa(AMSL): {self.target_altitude_amsl:.2f}m")
-                        self.node_state = NodeState.SENDING_ARM_COMMAND
-
-                case NodeState.SENDING_ARM_COMMAND:
-                    self.send_arm_command()
-                    self.node_state = NodeState.AWAITING_ARM_ACK
-
-                case NodeState.AWAITING_ARM_ACK:
-                    ### Durum değişimi için ACK bekleniyor
-                    pass
-
-                case NodeState.SENDING_TAKEOFF_COMMAND:
-                    self.send_takeoff_command()
-                    self.node_state = NodeState.AWAITING_TAKEOFF_ACK
-
-                case NodeState.AWAITING_TAKEOFF_ACK:
-                    ### Durum değişimi için ACK bekleniyor
-                    pass
-
-                case NodeState.AWAITING_TAKEOFF:
-                    if (self.vehicle_state.alt_amsl >= self.target_altitude_amsl - 1.0):
-                        self.get_logger().info("Hedef İrtifaya Ulaşıldı!")
+                        self.get_logger().info("GPS ve Home hazır, Offboard moduna geçiliyor...")
                         self.node_state = NodeState.TRANSITION_TO_OFFBOARD
 
-                    else:
-                        self.get_logger().info(f"Current altitude: {self.vehicle_state.alt_amsl:.1f}m")
-
                 case NodeState.TRANSITION_TO_OFFBOARD:
-                    self.send_offboard_transition_signal()
                     self.send_offboard_hearthbeat(True, False, False)
+                    if self.diving_pos is not None:
+                        self.send_trajectory_pos_setpoint(
+                            self.diving_pos.diving_pos_n,
+                            self.diving_pos.diving_pos_e,
+                            self.diving_pos.diving_pos_d
+                        )
+                    self.send_offboard_transition_signal()
                     self.node_state = NodeState.AWAITING_TRANSITON_ACK
 
                 case NodeState.AWAITING_TRANSITON_ACK:
                     ### Durum değişimi için ACK bekleniyor
                     self.send_offboard_hearthbeat(True, False, False)
+                    if self.diving_pos is not None:
+                        self.send_trajectory_pos_setpoint(
+                            self.diving_pos.diving_pos_n,
+                            self.diving_pos.diving_pos_e,
+                            self.diving_pos.diving_pos_d
+                        )
 
                 case NodeState.FLYING_TO_KAMIKAZE_POINT:
                     if self.diving_pos is not None:
@@ -462,11 +431,9 @@ class Kamikaze(Node):
         except Exception as e:
             self.get_logger().error(f"Error in timer callback: {str(e)}\n{traceback.format_exc()}")
 
-    def vehicle_global_position_sub_callback(self, msg: VehicleGlobalPosition):
-
-        self.vehicle_state.lat_deg = msg.lat
-        self.vehicle_state.lon_deg = msg.lon
-        self.vehicle_state.alt_amsl = msg.alt
+    def home_position_sub_callback(self, msg: Px4HomePosition):
+        if not (msg.valid_hpos and msg.valid_alt):
+            return
 
         if self.home_position is None:
             self.home_position = HomePosition()
@@ -480,6 +447,12 @@ class Kamikaze(Node):
                 f"Lon: {self.home_position.start_pos_lon_deg :.7f}\n"
                 f"Alt: {self.home_position.start_pos_alt_amsl:.2f}m\n"
             )
+
+    def vehicle_global_position_sub_callback(self, msg: VehicleGlobalPosition):
+        self.vehicle_state.lat_deg = msg.lat
+        self.vehicle_state.lon_deg = msg.lon
+        self.vehicle_state.alt_amsl = msg.alt
+        self.has_gps_fix = True
 
     def vehicle_local_position_sub_callback(self, msg: VehicleLocalPosition):
         self.vehicle_state.vx = msg.vx
@@ -497,10 +470,7 @@ class Kamikaze(Node):
     def vehicle_command_ack_sub_callback(self, msg: VehicleCommandAck):
 
         ### Gönderdiğimiz komuta px4 içinde kabul edilip edilmediğini kontrol ediyoruz
-        ### Sadece ARM ve TAKEOFF komutlarını izleyeceğiz
         expected_cmds = (
-            VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
-            VehicleCommand.VEHICLE_CMD_NAV_TAKEOFF,
             VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
         )
 
@@ -513,34 +483,20 @@ class Kamikaze(Node):
             ### VEHICLE_CMD_RESULT_ACCEPTED = komut kabul edildi
             ### Durumu güncelliyoruz
             case VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED:
-                if msg.command == VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM:
-                    self.get_logger().info("ARM KABUL EDİLDİ -> Takeoff'a geçiliyor.")
-                    self.node_state = NodeState.SENDING_TAKEOFF_COMMAND
-
-                elif msg.command == VehicleCommand.VEHICLE_CMD_NAV_TAKEOFF:
-                    self.get_logger().info("TAKEOFF KABUL EDİLDİ -> Yükselme bekleniyor.")
-                    self.node_state = NodeState.AWAITING_TAKEOFF
-
-                elif msg.command == VehicleCommand.VEHICLE_CMD_DO_SET_MODE:
-                    if self.node_state == NodeState.AWAITING_TRANSITON_ACK:
-                        self.get_logger().info("OFFBOARD'A GEÇİŞ KABUL EDİLDE -> Kamikaze konumuna yöneliniyor.")
-                        self.node_state = NodeState.FLYING_TO_KAMIKAZE_POINT
-                    elif self.node_state == NodeState.AWAITING_LOTER_ACK:
-                        self.get_logger().info("LOİTER KABUL EDİLDİ. Görev tamamlandı.")
-                        self.node_state = NodeState.COMPLETED
+                if self.node_state == NodeState.AWAITING_TRANSITON_ACK:
+                    self.get_logger().info("OFFBOARD'A GEÇİŞ KABUL EDİLDE -> Kamikaze konumuna yöneliniyor.")
+                    self.node_state = NodeState.FLYING_TO_KAMIKAZE_POINT
+                elif self.node_state == NodeState.AWAITING_LOTER_ACK:
+                    self.get_logger().info("LOİTER KABUL EDİLDİ. Görev tamamlandı.")
+                    self.node_state = NodeState.COMPLETED
 
             ### VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED = Sistem meşgul ya da şartlar henüz oluşmadı.
             ### Tekrar komut gönderiyoruz
             case VehicleCommandAck.VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED:
-                if msg.command == VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM:
-                    self.send_arm_command()
-                elif msg.command == VehicleCommand.VEHICLE_CMD_NAV_TAKEOFF:
-                    self.send_takeoff_command()
-                elif msg.command == VehicleCommand.VEHICLE_CMD_DO_SET_MODE:
-                    if self.node_state == NodeState.AWAITING_TRANSITON_ACK:
-                        self.send_offboard_transition_signal()
-                    elif self.node_state == NodeState.AWAITING_LOTER_ACK:
-                        self.send_loiter_command()
+                if self.node_state == NodeState.AWAITING_TRANSITON_ACK:
+                    self.send_offboard_transition_signal()
+                elif self.node_state == NodeState.AWAITING_LOTER_ACK:
+                    self.send_loiter_command()
 
             ### VEHICLE_CMD_RESULT_DENIED = Komut geçersiz veya parametreler yanlış.
             case VehicleCommandAck.VEHICLE_CMD_RESULT_DENIED:
@@ -562,22 +518,6 @@ class Kamikaze(Node):
                     f"UNSUPPORTED: command={msg.command}, result={msg.result}"
                 )
                 self.node_state = NodeState.ERROR
-
-    def send_arm_command(self):
-        try:
-            msg = VehicleCommand()
-            msg.timestamp = self.get_clock().now().nanoseconds//1000
-            msg.command = VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM
-            msg.param1 = 1.0 ### arm-disarm/ 1.0 => arm
-            msg.target_system = 1
-            msg.target_component = 1
-            msg.source_system = 1
-            msg.source_component = 1
-            msg.from_external = True
-
-            self.vehicle_command_publisher.publish(msg)
-        except Exception as e:
-            self.get_logger().error(f"Error sending arm command: {str(e)}")
 
     def vehicle_acceleration_sub_callback(self, msg: VehicleAcceleration):
         ax = msg.xyz[0]
@@ -602,26 +542,6 @@ class Kamikaze(Node):
         msg.source_component = 1
         msg.from_external = True
         self.vehicle_command_publisher.publish(msg)
-
-    def send_takeoff_command(self):
-        try:
-            msg = VehicleCommand()
-            msg.timestamp = self.get_clock().now().nanoseconds//1000
-            msg.command = VehicleCommand.VEHICLE_CMD_NAV_TAKEOFF
-            msg.param1 = self.min_takeoff_pitch ### pitch/ Minimum tırmanma açısı
-            msg.param4 = nan ### yaw/ nan => burun doğrultusunda kalkış
-            msg.param5 = nan ### lat/ nan => enlem kontrolü yapmayacağız
-            msg.param6 = nan ### lon/ nan => boylam kontrolü yapmayacağız
-            msg.param7 = self.target_altitude_amsl ### alt/ hedef irtifa
-            msg.target_system = 1
-            msg.target_component = 1
-            msg.source_system = 1
-            msg.source_component = 1
-            msg.from_external = True
-
-            self.vehicle_command_publisher.publish(msg)
-        except Exception as e:
-            self.get_logger().error(f"Error sending takeoff command: {str(e)}")
 
     def send_offboard_hearthbeat(self, position: bool, velocity: bool, attitude: bool):
         try:
