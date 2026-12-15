@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ROS 2
+build/
+install/
+log/
+
+# Telemetry logs
+*.xlsx
+
+# IDE
+.vscode/
+.idea/
