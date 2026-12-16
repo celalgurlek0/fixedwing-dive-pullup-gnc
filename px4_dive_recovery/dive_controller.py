@@ -6,28 +6,7 @@ from typing import Optional
 from typing import Tuple
 
 from px4_dive_recovery.schemas import HomePosition, DivingPosition, VehicleState, RecoveryStepOutput
-
-class GLoadEstimator:
-    def __init__(self, filter_alpha: float = 0.15):
-        self.GRAVITY = 9.80665
-        self.alpha_lpf = filter_alpha
-        self.current_g_filtered = 1.0
-
-    def filter(self, ax, ay, az):
-
-        g_raw = math.sqrt(
-            ax*ax +
-            ay*ay +
-            az*az
-        ) / self.GRAVITY
-
-        self.current_g_filtered = (
-            self.alpha_lpf * g_raw
-            + (1.0 - self.alpha_lpf) * self.current_g_filtered
-        )
-
-        return self.current_g_filtered
-
+from px4_dive_recovery.g_load_estimator import GLoadEstimator
 
 @dataclass
 class KamikazeConfig:
