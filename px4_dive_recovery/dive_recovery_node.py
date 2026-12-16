@@ -20,19 +20,18 @@ from rclpy.qos import QoSProfile, qos_profile_sensor_data
 import pandas as pd
 from datetime import datetime
 
-### QoS Ayarlarını dahil ettik
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSDurabilityPolicy, QoSHistoryPolicy
-from enum import Enum ### Durum Makinesi için Enum sınıfını dahil ettik
+from enum import Enum 
 import math
-from math import nan ### nan değeri için math kütüphanesini dahil ettik
-### Tür belirtmek için Optional dahil ettik (Paylance özel türlerimizi tanısın diye / normalde gerek yok)
+from math import nan 
+
 from typing import Optional
 
 import numpy as np
 
 from px4_dive_recovery.dive_controller import (
     DiveRecoveryController,
-    KamikazeConfig,
+    DiveRecoveryConfig,
 )
 
 from px4_dive_recovery.schemas import (
@@ -47,13 +46,13 @@ class NodeState(Enum): ### Aracın görevin hangi aşamasında olduğunu belirte
     CHECKING_GPS = 1 ### Uçuş öncesi GPS ve Home kontrolü
     TRANSITION_TO_OFFBOARD = 2 ### Offboard moda geçiş komutu gönderiliyor
     AWAITING_TRANSITON_ACK = 3 ### Offboard moda geçiş komutunun kabul edilmesi bekleniyor
-    FLYING_TO_KAMIKAZE_POINT = 4 ### Kamikaze başlangıç noktasına gidiliyor
+    FLYING_TO_DIVE_POSITION = 4 ### Kamikaze başlangıç noktasına gidiliyor
     DIVING = 5 ### Dalış başlatılıyor
     RECOVERY = 6 ### Kaçış başlatılıyor
     CLIMBING_TO_SAFE_ALT = 7 ### Güvenli irtifaya çıkılıyor
     PREPARE_LOITER = 8
-    SENDING_LOTER_COMMAND = 9 ### Görev bitti loiter komutu gönderiliyor
-    AWAITING_LOTER_ACK = 10 ### LOTER komutunun kabul edilmesi bekleniyor
+    SENDING_LOITER_COMMAND = 9 ### Görev bitti loiter komutu gönderiliyor
+    AWAITING_LOITER_ACK = 10 ### LOTER komutunun kabul edilmesi bekleniyor
     COMPLETED = 11
     ERROR = -1 ### Kritik Hata
 
@@ -61,21 +60,17 @@ class NodeState(Enum): ### Aracın görevin hangi aşamasında olduğunu belirte
 class Kamikaze(Node):
     def __init__(self):
 
-        super().__init__("standalone_kamikaze_node")
+        super().__init__("dive_recovery_node")
 
-        ### QR'ın konumu
-        self.declare_parameter("qr_lat", 0.0)
-        self.declare_parameter("qr_lon", 0.0)
+        self.declare_parameter("target_lat", 0.0)
+        self.declare_parameter("target_lon", 0.0)
 
-        ### QoS Profilleri
-        ### VehicleCommand için QoS Profili
         qos_profile_command_pub = QoSProfile(
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
             durability=QoSDurabilityPolicy.VOLATILE,
             history=QoSHistoryPolicy.KEEP_LAST,
             depth=1
         )
-        ### VehicleCommandAck için QoS Profili
         qos_profile_command_ack_sub = QoSProfile(
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
@@ -84,25 +79,21 @@ class Kamikaze(Node):
         )
 
         # Publishers
-        ### Araç komutlarını yayınlayan pub
         self.vehicle_command_publisher = self.create_publisher(
             VehicleCommand,
             "/fmu/in/vehicle_command",
             qos_profile_command_pub
         )
-        ### Offboard modda "kalp atışlarını" yayınlayan pub
         self.offboard_control_mode_publisher = self.create_publisher(
             OffboardControlMode,
             "/fmu/in/offboard_control_mode",
             qos_profile_command_pub
         )
-        ### Offboard modda "trectory setpoint" (konum hedefi) yayınlayan pub
         self.trajectory_setpoint_publisher = self.create_publisher(
             TrajectorySetpoint,
             "/fmu/in/trajectory_setpoint",
             qos_profile_command_pub
         )
-        ### Offboard modda "attitude setpoint" (açı hedefi) yayınlayan pub
         self.attitude_setpoint_publisher = self.create_publisher(
             VehicleAttitudeSetpoint,
             "/fmu/in/vehicle_attitude_setpoint",
@@ -110,44 +101,36 @@ class Kamikaze(Node):
         )
 
         # Subscribers
-        ### İrtifa ve Konum kontrolü için sub
         self.vehicle_gps_position_sub = self.create_subscription(
             VehicleGlobalPosition,
             '/fmu/out/vehicle_global_position',
             self.vehicle_global_position_sub_callback,
             qos_profile_sensor_data
         )
-        ### PX4 pist (Home) konumu için sub
         self.home_position_sub = self.create_subscription(
             Px4HomePosition,
             '/fmu/out/home_position',
             self.home_position_sub_callback,
             qos_profile_sensor_data
         )
-        ### Hız kontrolü sub
         self.vehicle_local_position_sub = self.create_subscription(
             VehicleLocalPosition,
             '/fmu/out/vehicle_local_position',
             self.vehicle_local_position_sub_callback,
             qos_profile_sensor_data
         )
-
-        ### Komutların kabul edilip edilmediğini kontrol etmek için sub
         self.vehicle_command_ack_sub = self.create_subscription(
             VehicleCommandAck,
             "/fmu/out/vehicle_command_ack",
             self.vehicle_command_ack_sub_callback,
             qos_profile_command_ack_sub
         )
-
-        ### Açı kontrolü için sub
         self.vehicle_attitude_sub = self.create_subscription(
             VehicleAttitude,
             "/fmu/out/vehicle_attitude",
             self.vehicle_attitude_sub_callback,
             qos_profile_sensor_data
         )
-        ### İvmeölçer
         self.vehicle_acceleration_sub = self.create_subscription(
             VehicleAcceleration,
             "/fmu/out/vehicle_acceleration",
@@ -155,44 +138,36 @@ class Kamikaze(Node):
             qos_profile_sensor_data
         )
 
-        ### QR'ın koordinatlarını parametre olarak alıyoruz
-        param = self.get_parameter("qr_lat").value
+        param = self.get_parameter("target_lat").value
         if param is None:
-            self.qr_lat = 0.0
+            self.target_lat = 0.0
         else:
-            self.qr_lat = float(param)
-        param = self.get_parameter("qr_lon").value
+            self.target_lat = float(param)
+        param = self.get_parameter("target_lon").value
         if param is None:
-            self.qr_lon = 0.0
+            self.target_lon = 0.0
         else:
-            self.qr_lon = float(param)
+            self.target_lon = float(param)
+
+        self.has_gps_fix = False
+
+        self.node_state = NodeState.INIT 
+        self.home_position: Optional[HomePosition] = None
+        self.diving_pos: Optional[DivingPosition] = None
+        self.config = DiveRecoveryConfig()
+        self.vehicle_state: Optional[VehicleState] = VehicleState()
+        self.controller = DiveRecoveryController(self.config)
 
         self.diving_yaw = 0.0
-        self.has_gps_fix = False
-        ### Node'un hangi durumda olduğunu tutan değişken
-        self.node_state = NodeState.INIT ### Node'u INIT oalrak başlatıyoruz
-        ### kalkış sabitlerini tutan veri yapısı
-        self.home_position: Optional[HomePosition] = None
-        ### dalış konumunu tutan veri yapısı
-        self.diving_pos: Optional[DivingPosition] = None
-        ### kamikaze ayarlarını tutan veri yapısı
-        self.kamikaze_config = KamikazeConfig()
-        ### Aracın durumunu tutan veri yapısı
-        self.vehicle_state: Optional[VehicleState] = VehicleState()
+        self.recovery_vx = 0.0 
+        self.recovery_vy = 0.0 
+        self.recovery_yaw_rad = 0.0 
 
-        self.controller = DiveRecoveryController(self.kamikaze_config)
-
-        ### Kaçışı dengelemk için kilitleyeceğimiz değişkenler
-        self.recovery_vx = 0.0 ### x ekseninde hızı sabitlemek için
-        self.recovery_vy = 0.0 ### y ekseninde hızı sabitlemek için
-        self.recovery_yaw_rad = 0.0 ### burun yönünü sabitlemek için
-        ### Kaçış anında G yükü kontrolü için değişkenler
-        self.last_timer_time = self.get_clock().now() ### timer callback'de ölçülen son zaman
+        self.last_timer_time = self.get_clock().now()
         self.loiter_prep_counter = 0
 
         self.timer = self.create_timer(0.05, self.timer_callback)
 
-        ### log mekanizaması
         self._log_rows: list = []
         self._log_active_phases = {
             NodeState.DIVING,
@@ -203,14 +178,11 @@ class Kamikaze(Node):
 
     def timer_callback(self):
         try:
-            ### Her döngüde zaman farkını hesaplıyoruz
-            ### Bu zaman farkını pitch rate -> pitch dönüşümünde kullanacağız
-            ### Bir de hedef G ye yumuşak geçiş için kullanıyoruz
+
             current_time = self.get_clock().now()
             dt = (current_time - self.last_timer_time).nanoseconds / 1e9
             self.last_timer_time = current_time
 
-            ### dt çok küçük ya da çok büyükse sistem patlamasın diye kontrol
             if dt <= 0.0 or dt > 0.5:
                 dt = 0.05
 
@@ -237,11 +209,11 @@ class Kamikaze(Node):
                     "recovery_timer_s": round(self.controller.recovery_timer, 3),
                 })
 
-            ### Durum makinesi
+            """ STATE MACHINE """
             match(self.node_state):
 
                 case NodeState.INIT:
-                    self.get_logger().info("Node başlatıldı, GPS ve Home verisi bekleniyor...")
+                    self.get_logger().info("Node started, waiting GPS and Home data...")
                     self.node_state = NodeState.CHECKING_GPS
 
                 case NodeState.CHECKING_GPS:
@@ -249,10 +221,10 @@ class Kamikaze(Node):
                         self.diving_pos = self.controller.compute_diving_pos(
                             self.home_position,
                             self.vehicle_state,
-                            self.qr_lat,
-                            self.qr_lon
+                            self.target_lat,
+                            self.target_lon
                         )
-                        self.get_logger().info("GPS ve Home hazır, Offboard moduna geçiliyor...")
+                        self.get_logger().warning("GPS and Home is ready, transition to OFFBOARD control mode...")
                         self.node_state = NodeState.TRANSITION_TO_OFFBOARD
 
                 case NodeState.TRANSITION_TO_OFFBOARD:
@@ -267,7 +239,6 @@ class Kamikaze(Node):
                     self.node_state = NodeState.AWAITING_TRANSITON_ACK
 
                 case NodeState.AWAITING_TRANSITON_ACK:
-                    ### Durum değişimi için ACK bekleniyor
                     self.send_offboard_hearthbeat(True, False, False)
                     if self.diving_pos is not None:
                         self.send_trajectory_pos_setpoint(
@@ -275,8 +246,8 @@ class Kamikaze(Node):
                             self.diving_pos.diving_pos_e,
                             self.diving_pos.diving_pos_d
                         )
-
-                case NodeState.FLYING_TO_KAMIKAZE_POINT:
+                    ### waiting ack for state transition 
+                case NodeState.FLYING_TO_DIVE_POSITION:
                     if self.diving_pos is not None:
                         self.send_offboard_hearthbeat(True, False, False)
                         self.send_trajectory_pos_setpoint(
@@ -286,7 +257,7 @@ class Kamikaze(Node):
                         )
 
                         self.get_logger().info(
-                            f"------Dalış konumuna gidiliyor-----\n"
+                            f"------ Navigating to dive position----\n"
                             f"Lat: {self.vehicle_state.lat_deg:.7f} "
                             f"Lon: {self.vehicle_state.lon_deg :.7f} "
                             f"Alt: {self.vehicle_state.alt_amsl:.2f}m\n"
@@ -299,24 +270,24 @@ class Kamikaze(Node):
                             self.diving_pos.diving_pos_e,
                             self.diving_pos.diving_pos_d):
                             self.node_state = NodeState.DIVING
-                            self.diving_yaw = self.controller.compute_heading_to_qr(
+                            self.diving_yaw = self.controller.compute_heading_to_target(
                                 self.home_position,
                                 self.vehicle_state,
-                                self.qr_lat, self.qr_lon,
+                                self.target_lat, self.target_lon,
                                 self.home_position.start_pos_alt_amsl
                             )
-                            self.get_logger().info("------Dalış konumuna ulaşıldı. Dalışa geçiliyor---------\n******\n")
+                            self.get_logger().warning("Dive point reached. Entering dive\n")
 
                 case NodeState.DIVING:
                     self.send_offboard_hearthbeat(False, False, True)
-                    self.send_attitude_setpoint(0.0, -math.radians(self.kamikaze_config.DIVING_DEG), self.diving_yaw, 0)
+                    self.send_attitude_setpoint(0.0, -math.radians(self.config.DIVING_DEG), self.diving_yaw, 0)
 
                     self.get_logger().info(
-                        f"------KAMİKAZE DALIŞI-----\n"
-                        f"Mevcut Hız -> Kuzey: {self.vehicle_state.vx:.2f} m/s, "
-                        f"Doğu: {self.vehicle_state.vy:.2f} m/s, Aşağı: {self.vehicle_state.vz:.2f}\n"
-                        f"Mevcut Açı -> Roll: {self.vehicle_state.roll:.2f}, Pitch: {self.vehicle_state.pitch:.2f}\n"
-                        f"İrtifa: {self.vehicle_state.alt_amsl:.2f}\n"
+                        f"------DIVING-----\n"
+                        f"velocity -> north: {self.vehicle_state.vx:.2f} m/s, "
+                        f"east: {self.vehicle_state.vy:.2f} m/s, down: {self.vehicle_state.vz:.2f}\n"
+                        f"attitude-> roll: {self.vehicle_state.roll:.2f}, pitch: {self.vehicle_state.pitch:.2f}\n"
+                        f"altitude: {self.vehicle_state.alt_amsl:.2f}\n"
                     )
 
                     if self.controller.is_dive_min_alt_reached(self.home_position, self.vehicle_state):
@@ -325,11 +296,10 @@ class Kamikaze(Node):
                         self.controller.start_recovery(self.vehicle_state)
                         self.recovery_yaw_rad = self.controller.recovery_yaw_rad
                         self.node_state = NodeState.RECOVERY
-                        self.get_logger().info("Kaçış konumuna ulaşıldı******************************************")
+                        self.get_logger().warning("Recovery point reached")
 
                 case NodeState.RECOVERY:
-                    ### Sadece Açı (Attitude) kontrolü yapacağız kaçışda
-                    ### Her döngüde burnun ne kadar kalkaması gerektiğini hesaplayıp PX4'e göndereceğiz
+                    """ ATTITUDE CONTROL """
                     self.send_offboard_hearthbeat(False, False, True)
 
                     out = self.controller.compute_recovery_step(self.vehicle_state, dt)
@@ -338,45 +308,45 @@ class Kamikaze(Node):
                         self.send_attitude_setpoint(
                             out.roll_rad, out.pitch_rad, out.yaw_rad, thrust=out.thrust
                         )
-                        self.get_logger().warn(f"STALL UYARISI ALOOOOO! Hız: {out.true_speed:.1f} m/s")
+                        self.get_logger().warning(f"STALL detected! Velocity: {out.true_speed:.1f} m/s")
                     else:
-                        ### Hedef açıyı PX4'e gönderiyoruz
                         self.send_attitude_setpoint(
                             out.roll_rad, out.pitch_rad, out.yaw_rad, thrust=out.thrust
                         )
 
                         self.get_logger().info(
-                            f"\n----------KAÇIŞ-----------\n"
-                            f"Gerçek Hız    : {out.true_speed:.1f} m/s\n"
-                            f"Fiziksel Max G: {out.max_physical_g:.2f} G (Hıza göre sınır)\n"
-                            f"Aktif Hedef G : {out.active_target_g:.2f} G (Uygulanan)\n"
-                            f"Fiziksel Hız  : {out.pitch_up_rate_deg:.1f} deg/s\n"
-                            f"Mevcut Açı    : {self.vehicle_state.pitch:.1f} deg\n"
-                            f"Hedef Açı     : {out.target_pitch_deg:.1f} deg\n"
-                            f"İrtifa        : {self.vehicle_state.alt_amsl:.1f} m\n"
-                            f"Ölçülen G Yükü: {self.vehicle_state.n:.2f} G\n"
-                            f"Ölçülen ham G Yükü: {self.vehicle_state.n_raw:.2f} G\n"
-                            f"Kaçışın: {out.recovery_timer}. saniyesindeyiz\n"
+                            f"\n----------RECOVERY-----------\n"
+                            f"True Airspeed  : {out.true_speed:.1f} m/s\n"
+                            f"Max Physical G : {out.max_physical_g:.2f} G (Speed-limited)\n"
+                            f"Active Target G: {out.active_target_g:.2f} G (Commanded)\n"
+                            f"Pitch-Up Rate  : {out.pitch_up_rate_deg:.1f} deg/s\n"
+                            f"Current Pitch  : {self.vehicle_state.pitch:.1f} deg\n"
+                            f"Target Pitch   : {out.target_pitch_deg:.1f} deg\n"
+                            f"Altitude (AMSL): {self.vehicle_state.alt_amsl:.1f} m\n"
+                            f"Measured Load G: {self.vehicle_state.n:.2f} G\n"
+                            f"Raw Load G     : {self.vehicle_state.n_raw:.2f} G\n"
+                            f"Recovery Time  : {out.recovery_timer:.1f} s\n"
                         )
 
                         if out.is_recovered:
                             self.node_state = NodeState.CLIMBING_TO_SAFE_ALT
-                            self.get_logger().info("Kaçış tamamlandı, güvenli irtifaya tırmanılıyor.")
+                            self.get_logger().warning("Recovery done, climbing to safe altitude.")
 
                 case NodeState.CLIMBING_TO_SAFE_ALT:
                     self.send_offboard_hearthbeat(False, False, True)
 
                     self.get_logger().info(
-                        f"\n----------TIRMANMA-----------\n"
-                        f"Mevcut Açı    : {self.vehicle_state.pitch:.1f} deg\n"
-                        f"İrtifa        : {self.vehicle_state.alt_amsl:.1f} m\n"
-                        f"Ölçülen G Yükü: {self.vehicle_state.n:.2f} G\n"
-                        f"Ölçülen ham G Yükü: {self.vehicle_state.n_raw:.2f} G\n"
+                        f"\n-----------CLIMB-------------\n"
+                        f"Current Pitch  : {self.vehicle_state.pitch:.1f} deg\n"
+                        f"Altitude (AMSL): {self.vehicle_state.alt_amsl:.1f} m\n"
+                        f"Measured Load G: {self.vehicle_state.n:.2f} G\n"
+                        f"Raw Load G     : {self.vehicle_state.n_raw:.2f} G\n"
                     )
+
 
                     self.send_attitude_setpoint(
                         roll=0.0,
-                        pitch=math.radians(self.kamikaze_config.MAX_CLIMB_DEG),
+                        pitch=math.radians(self.config.MAX_CLIMB_DEG),
                         yaw=self.recovery_yaw_rad,
                         thrust=0.75
                     )
@@ -386,8 +356,6 @@ class Kamikaze(Node):
 
                 case NodeState.PREPARE_LOITER:
 
-                    ### Güvenli irtifaya ulaştıktan sonra bir kaç göngü boyunca düz uçuş yapıyoruz
-                    ### PX4'ün enerji kontrolü iyice çalışıp aracı dengelesin
                     self.send_offboard_hearthbeat(False, False, True)
                     self.send_attitude_setpoint(
                         roll=0.0,
@@ -397,13 +365,11 @@ class Kamikaze(Node):
                     )
                     self.loiter_prep_counter += 1
 
-                    ### 20 döngü = 1 saniye (timer 50 milisaniye de bir çalışıyor)
                     if self.loiter_prep_counter >= 20:
-                        self.node_state = NodeState.SENDING_LOTER_COMMAND
+                        self.node_state = NodeState.SENDING_LOITER_COMMAND
 
-                case NodeState.SENDING_LOTER_COMMAND:
+                case NodeState.SENDING_LOITER_COMMAND:
 
-                    ### Görevi tamamlamak için loiter'a geçiriyoruz
                     self.send_offboard_hearthbeat(False, False, True)
                     self.send_attitude_setpoint(
                         roll=0.0,
@@ -413,9 +379,9 @@ class Kamikaze(Node):
                     )
 
                     self.send_loiter_command()
-                    self.node_state = NodeState.AWAITING_LOTER_ACK
+                    self.node_state = NodeState.AWAITING_LOITER_ACK
 
-                case NodeState.AWAITING_LOTER_ACK:
+                case NodeState.AWAITING_LOITER_ACK:
                     self.send_offboard_hearthbeat(False, False, True)
                     self.send_attitude_setpoint(
                         roll=0.0,
@@ -423,10 +389,10 @@ class Kamikaze(Node):
                         yaw=self.recovery_yaw_rad,
                         thrust=0.75
                     )
-                    ### Durum değişimi için ACK bekleniyor
+                    # waiting ack for state transition 
                     pass
                 case NodeState.COMPLETED:
-                    self.get_logger().info("Görev tamamlandı. Loiter modundayız.", once=True)
+                    self.get_logger().info("Mission complated.", once=True)
 
                 case NodeState.ERROR:
                     pass
@@ -444,8 +410,8 @@ class Kamikaze(Node):
             self.home_position.start_pos_lon_deg = msg.lon
             self.home_position.start_pos_alt_amsl = msg.alt
 
-            self.get_logger().info(
-                f"--- PİST KAYDEDİLDİ ---\n"
+            self.get_logger().warning(
+                f"--- HomePosition Saved ---\n"
                 f"Lat: {self.home_position.start_pos_lat_deg:.7f}\n"
                 f"Lon: {self.home_position.start_pos_lon_deg :.7f}\n"
                 f"Alt: {self.home_position.start_pos_alt_amsl:.2f}m\n"
@@ -488,8 +454,8 @@ class Kamikaze(Node):
             case VehicleCommandAck.VEHICLE_CMD_RESULT_ACCEPTED:
                 if self.node_state == NodeState.AWAITING_TRANSITON_ACK:
                     self.get_logger().info("OFFBOARD'A GEÇİŞ KABUL EDİLDE -> Kamikaze konumuna yöneliniyor.")
-                    self.node_state = NodeState.FLYING_TO_KAMIKAZE_POINT
-                elif self.node_state == NodeState.AWAITING_LOTER_ACK:
+                    self.node_state = NodeState.FLYING_TO_DIVE_POSITION
+                elif self.node_state == NodeState.AWAITING_LOITER_ACK:
                     self.get_logger().info("LOİTER KABUL EDİLDİ. Görev tamamlandı.")
                     self.node_state = NodeState.COMPLETED
 
@@ -498,7 +464,7 @@ class Kamikaze(Node):
             case VehicleCommandAck.VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED:
                 if self.node_state == NodeState.AWAITING_TRANSITON_ACK:
                     self.send_offboard_transition_signal()
-                elif self.node_state == NodeState.AWAITING_LOTER_ACK:
+                elif self.node_state == NodeState.AWAITING_LOITER_ACK:
                     self.send_loiter_command()
 
             ### VEHICLE_CMD_RESULT_DENIED = Komut geçersiz veya parametreler yanlış.

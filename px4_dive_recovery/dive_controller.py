@@ -1,46 +1,45 @@
-### Pist özelliklerini düzenli tutmak için dataclass(C++ struct'ı gibi) dahil ettik
 from dataclasses import dataclass
 import math
-### Tür belirtmek için Optional dahil ettik (Paylance özel türlerimizi tanısın diye / normalde gerek yok)
+
 from typing import Optional
 from typing import Tuple
 
 from px4_dive_recovery.schemas import HomePosition, DivingPosition, VehicleState, RecoveryStepOutput
-from px4_dive_recovery.g_load_estimator import GLoadEstimator
+from px4_dive_recovery.g_load_estimator import GLoadEstimator, GRAVITY
 
 @dataclass
-class KamikazeConfig:
-    ### Dalış ayarları
+class DiveRecoveryConfig:
+
+    DIVING_START_ALT_AGL: float = 100.0
     DIVING_DEG: float = 50.0
     DIVING_HIGHT: float = 105.0
     DIVING_MIN_ALT_AGL: float = 50.0
-    ### Kaçış manevrası ayarları
+
     TARGET_RECOVERY_G: float = 3.2
-    STALL_SPEED_MARGIN: float = 18 ### Aracın stall hızı * 0.80
-    MAX_SAFE_PITCH_RATE_DEG: float = 35 ### Aracın burnu saniyede kaç derece kaldırabileceğinin üst sınırı
-    MIN_SAFE_PITCH_RATE_DEG: float = 10 ### Aracın burnu saniyede kaç derece kaldırabileceğinin alt sınırı
-    MAX_G_RATE: float = 2.5 ### Araca binen g yükünün saniyede ne kadar değişebileceğinni üst sınırı
-    ### Toparlanma ayarları
-    MAX_CLIMB_DEG: float = 10 ### Kaçış sonrası tırmanma için kullanılacak açı sınırı
-    SAFE_FLY_ALT_AGL: float = 60 ### Kaçış sonrası görevi bitirmek için çıkılacak irtifa
+    STALL_SPEED_MARGIN: float = 18 
+    MAX_SAFE_PITCH_RATE_DEG: float = 35 
+    MIN_SAFE_PITCH_RATE_DEG: float = 10 
+    MAX_G_RATE: float = 2.5 
+
+    MAX_CLIMB_DEG: float = 10 
+    SAFE_FLY_ALT_AGL: float = 60 
 
 class DiveRecoveryController:
-    def __init__(self, config: Optional[KamikazeConfig] = None):
-        ### kamikaze ayarlarını tutan veri yapısı
-        self.kamikaze_config = config if config is not None else KamikazeConfig()
+    def __init__(self, config: Optional[DiveRecoveryConfig] = None):
 
-        self.recovery_yaw_rad = 0.0 ### burun yönünü sabitlemek için
-        self.recovery_timer = 0.0 ### Kaçış aşaması ne kadar sürüyor onu loglamak için var. Mimariye bir etkisi yok
+        self.config = config if config is not None else DiveRecoveryConfig()
+
+        self.recovery_yaw_rad = 0.0 
+        self.recovery_timer = 0.0 
         self.target_recovery_pitch: Optional[float] = None
         self.smoothed_target_g = 1.0
-        ### G yükünü filtereleyen sınıf (Servolar kırılmasın diye küçük değişimleri yok sayıyoruz)
+
         self.g_estimator = GLoadEstimator()
 
     def filter_g_load(self, ax: float, ay: float, az: float) -> Tuple[float, float]:
-        ### Ham G
+
         g_raw = math.sqrt(ax**2 + ay**2 + az**2) / 9.80665
 
-        ### Filteli G
         g_filtered = self.g_estimator.filter(ax, ay, az)
 
         return g_filtered, g_raw
@@ -54,40 +53,33 @@ class DiveRecoveryController:
     def is_dive_min_alt_reached(self,
                                 home_position: HomePosition,
                                 vehicle_state: VehicleState) -> bool:
-        div_min_alt_amsl = home_position.start_pos_alt_amsl + self.kamikaze_config.DIVING_MIN_ALT_AGL
+        div_min_alt_amsl = home_position.start_pos_alt_amsl + self.config.DIVING_MIN_ALT_AGL
         return vehicle_state.alt_amsl <= div_min_alt_amsl
 
     def is_safe_alt_reached(self,
                             home_position: HomePosition,
                             vehicle_state: VehicleState) -> bool:
-        safe_fly_alt_amsl = home_position.start_pos_alt_amsl + self.kamikaze_config.SAFE_FLY_ALT_AGL
+        safe_fly_alt_amsl = home_position.start_pos_alt_amsl + self.config.SAFE_FLY_ALT_AGL
         return vehicle_state.alt_amsl >= safe_fly_alt_amsl
 
     def compute_recovery_step(self,
                               vehicle_state: VehicleState,
                               dt: float) -> RecoveryStepOutput:
-        ### Aracın 3 boyutlu hızını hesaplıyoruz
+    
         true_speed = math.sqrt(
             vehicle_state.vx**2 +
             vehicle_state.vy**2 +
             vehicle_state.vz**2
         )
-        ### Sensör hatasıyla vesaire hız çok düşük ölçülürse sıfıra bölme hatası alırız
-        ### Kinematik denklemlerde payda'da kullanıyoruz hızı. O yüzden bir alt sınır ekledik
+        # for 0/0 error:
         if true_speed < 10.0: true_speed = 10.0
 
-        ### İlk defa kaçış durumuna giriyorsak hedef pitch açısını mevcut açı olarak kaydediyoruz
-        ### Sonra bunu kullanarak sonraki döngüye kadar burnun ne akdar kalkaması gerektiğini hesaplayacağız
         if self.target_recovery_pitch is None:
             self.target_recovery_pitch = vehicle_state.pitch
 
-        ### ÖNCE STALL KORUMASI
-        ### Eğer hızımız  düşükse hedeflediğimiz G yükünü vermek için burnu daha fazla kaldırmamız gerekiyor
-        ### Bu da hücum açısını arttırıp aracın havaya tutunmasını imkansız hale getiriyor ve stall'a giriyoruz
-        ### Bunun için eğer araç stall olmayacaksa G hedefini dene, şeklinde bir kontrol uyguluyoruz
-        ### Stall kontrolü G kontrolümüzü bastırıyor yani
-        if true_speed < self.kamikaze_config.STALL_SPEED_MARGIN:
-            ### Stall'a gireceksek burnu kaldırmayı durdurup thrust'ı arttırıyoruz
+        """ STALL SAFETY"""
+        if true_speed < self.config.STALL_SPEED_MARGIN:
+            #Prevent stall by capping pitch-up
             target_pitch_rad = math.radians(self.target_recovery_pitch)
             pitch_up_rate_deg = 0.0
             return RecoveryStepOutput(
@@ -96,6 +88,7 @@ class DiveRecoveryController:
                 yaw_rad=self.recovery_yaw_rad,
                 thrust=1.0,
                 is_stall_warning=True,
+                #logs
                 is_recovered=False,
                 true_speed=true_speed,
                 pitch_up_rate_deg=pitch_up_rate_deg,
@@ -103,10 +96,8 @@ class DiveRecoveryController:
                 recovery_timer=self.recovery_timer,
             )
 
-        ### EĞER STALL RİSKİ YOKSA G KONTROLÜ
-        ### pitch rate için radyan cinsinden üst sınır
-        max_safe_q_rad = math.radians(self.kamikaze_config.MAX_SAFE_PITCH_RATE_DEG)
-        ### mevcut pitch
+        """ PITCH RATE CALCULATION """
+        max_safe_q_rad = math.radians(self.config.MAX_SAFE_PITCH_RATE_DEG)
         pitch_rad = math.radians(vehicle_state.pitch)
 
         ### dönüş hızını belirlerken üç ayrı kontrol yapıp en uygun oalnı seçeceğiz
@@ -114,31 +105,31 @@ class DiveRecoveryController:
         ### Mevcut hızıda maksimum dönüş hızını kullanaırsan ne kadar G yükü biner ?
         ### Bu fiziksel bir sınır bunu geçersek stall'a düşeriz
         ### Anderson Hocamın denklemi: n_max = (q * V / g) + cos(pitch)
-        max_physical_g = (max_safe_q_rad * true_speed / 9.81) + math.cos(pitch_rad)
+        max_physical_g = (max_safe_q_rad * true_speed / GRAVITY) + math.cos(pitch_rad)
 
         ### G yükünü 0 dan 3.4 e çıkarmak kanatları kırabilir.
         ### Bu yüzden G yükünü saniyede ne kadar arttırabileceğimiz ile ilgili bir sınır kullanıyoruz
         ### Bu fiziksel bir sınır bunu geçersek aknatlar kırılabilir
         ### Bu sınırı kullanırsak ne kadar G yükü biner ?
-        self.smoothed_target_g += self.kamikaze_config.MAX_G_RATE * dt
+        self.smoothed_target_g += self.config.MAX_G_RATE * dt
 
         ### G hesaplarımızdan küçük olanı seçiyoruz
         active_target_g = min(self.smoothed_target_g, max_physical_g)
 
         ### G hesabımızın hedeflediğimiz (güvenli) G'den yüksek olmadığından emin oluyoruz
-        if active_target_g > self.kamikaze_config.TARGET_RECOVERY_G:
-            active_target_g = self.kamikaze_config.TARGET_RECOVERY_G
+        if active_target_g > self.config.TARGET_RECOVERY_G:
+            active_target_g = self.config.TARGET_RECOVERY_G
 
         ### Bu döngüde hedeflediğimiz G kuvvetine ulaşmamız için gereken dönüş hızını hesaplıyoruz
         ### Anderson Hocamın denklemi: q = g(n - cos(pitch)) / V
-        q_safe_rad = (active_target_g - math.cos(pitch_rad)) * 9.81 / true_speed
+        q_safe_rad = (active_target_g - math.cos(pitch_rad)) * GRAVITY / true_speed
         pitch_up_rate_deg = math.degrees(q_safe_rad)
 
         ### Eğer uçak hedef G ye ulaşmış ise dönüşü kesmek isteyecektir (Daha fazla G üretmemek için)
         ### Ama bizim kaçış anında burnu sürekli yukarı kaldırmamız gerekiyor ki düşmeyelim
         ### Bu yüzden G kontrolü düşük bir dönüş hızı hesaplasa bile biz onu baskılayıp burnu döndürüyoruz
         pitch_up_rate_deg = max(
-            self.kamikaze_config.MIN_SAFE_PITCH_RATE_DEG,
+            self.config.MIN_SAFE_PITCH_RATE_DEG,
             pitch_up_rate_deg
         )
 
@@ -153,8 +144,8 @@ class DiveRecoveryController:
 
         ### Hedef pitch tırmanma açımızı geçtiyse
         ### Açıyı kitliyoruz ve dengeli tırmanma yapıyoruz
-        if self.target_recovery_pitch > self.kamikaze_config.MAX_CLIMB_DEG:
-            self.target_recovery_pitch = self.kamikaze_config.MAX_CLIMB_DEG
+        if self.target_recovery_pitch > self.config.MAX_CLIMB_DEG:
+            self.target_recovery_pitch = self.config.MAX_CLIMB_DEG
 
         ### Radyana çeviriyoruz
         target_pitch_rad = math.radians(self.target_recovery_pitch)
@@ -175,6 +166,7 @@ class DiveRecoveryController:
             thrust=0.85,
             is_stall_warning=False,
             is_recovered=is_recovered,
+            #logs -----------
             true_speed=true_speed,
             max_physical_g=max_physical_g,
             active_target_g=active_target_g,
@@ -186,21 +178,21 @@ class DiveRecoveryController:
     def compute_diving_pos(self,
                            home_position: HomePosition,
                            vehicle_state: VehicleState,
-                           qr_lat: float,
-                           qr_lon: float) -> DivingPosition:
+                           target_lat: float,
+                           target_lon: float) -> DivingPosition:
 
         R = 6378137.0
 
         # 1) Dalış mesafesi
-        gamma = math.radians(self.kamikaze_config.DIVING_DEG)   # dalış açısı radyan
-        distance = self.kamikaze_config.DIVING_HIGHT / math.tan(gamma)  # metre
+        gamma = math.radians(self.config.DIVING_DEG)  
+        distance = self.config.DIVING_HIGHT / math.tan(gamma)  
 
         # 2) Mevcut konum ve QR konumunu radyana çevir
         lat1 = math.radians(vehicle_state.lat_deg)
         lon1 = math.radians(vehicle_state.lon_deg)
 
-        lat2 = math.radians(qr_lat)
-        lon2 = math.radians(qr_lon)
+        lat2 = math.radians(target_lat)
+        lon2 = math.radians(target_lon)
 
         # 3) Uçaktan QR'a heading (bearing) hesapla
         dlon = lon2 - lon1
@@ -229,7 +221,7 @@ class DiveRecoveryController:
         # 6) Sonucu dereceye çevir
         diving_lat_deg = math.degrees(diving_lat)
         diving_lon_deg = math.degrees(diving_lon)
-        diving_alt_amsl = home_position.start_pos_alt_amsl + self.kamikaze_config.DIVING_HIGHT
+        diving_alt_amsl = home_position.start_pos_alt_amsl + self.config.DIVING_HIGHT
 
         [n, e, d] = self.global_to_local(home_position, diving_lat_deg, diving_lon_deg, diving_alt_amsl)
 
@@ -244,12 +236,7 @@ class DiveRecoveryController:
                         lat_deg: float,
                         lon_deg: float,
                         alt_amsl: float) -> Tuple[float, float, float]:
-        """
-        Convert global WGS84 (lat, lon, alt AMSL) to local NED frame (meters).
 
-        Returns:
-            north (m), east (m), down (m)
-        """
 
         if home_position is None:
             raise RuntimeError("Home position not available!")
@@ -293,7 +280,7 @@ class DiveRecoveryController:
         qy = cr * sp * cy + sr * cp * sy
         qz = cr * cp * sy - sr * sp * cy
 
-        return [qw, qx, qy, qz]
+        return (qw, qx, qy, qz)
 
     def quaternion_to_euler(self, q):
         qw, qx, qy, qz = q
@@ -342,10 +329,10 @@ class DiveRecoveryController:
         return (
             horizontal_dist_sq < horizontal_tol**2 and
             vertical_error < vertical_tol and
-            agl >= 100.0
+            agl >= self.config.DIVING_START_ALT_AGL
         )
 
-    def compute_heading_to_qr(self,
+    def compute_heading_to_target(self,
                               home_position: HomePosition,
                               vehicle_state: VehicleState,
                               qr_lat: float,
