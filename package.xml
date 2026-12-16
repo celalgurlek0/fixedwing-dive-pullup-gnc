@@ -3,9 +3,9 @@
 <package format="3">
   <name>px4_dive_recovery</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Autonomous fixed-wing dive and G-limited pull-up recovery GNC package.</description>
   <maintainer email="celalgurlek.sm@gmail.com">ulfric</maintainer>
-  <license>TODO: License declaration</license>
+  <license>MIT</license>
 
   <depend>rclpy</depend>
   <depend>px4_msgs</depend>

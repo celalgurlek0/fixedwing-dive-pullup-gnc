@@ -15,8 +15,8 @@ setup(
     zip_safe=True,
     maintainer='ulfric',
     maintainer_email='celalgurlek.sm@gmail.com',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    description='Autonomous fixed-wing dive and G-limited pull-up recovery GNC package.',
+    license='MIT',
     extras_require={
         'test': [
             'pytest',
@@ -24,6 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'dive_recovery_node = px4_dive_recovery.dive_recovery_node:main',
         ],
     },
 )
