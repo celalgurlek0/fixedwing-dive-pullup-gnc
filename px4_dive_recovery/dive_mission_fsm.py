@@ -1,5 +1,4 @@
 import math
-from typing import Optional
 
 from px4_dive_recovery.dive_controller import (
     DiveRecoveryConfig,
@@ -24,8 +23,8 @@ class DiveMissionFSM:
 
     def __init__(
         self,
-        config: Optional[DiveRecoveryConfig] = None,
-        controller: Optional[DiveRecoveryController] = None,
+        config: DiveRecoveryConfig | None = None,
+        controller: DiveRecoveryController | None = None,
         leveling_ticks: int = DEFAULT_LEVELING_TICKS,
     ):
         if controller is not None:
@@ -38,8 +37,8 @@ class DiveMissionFSM:
         self.leveling_ticks = leveling_ticks
 
         self.phase: MissionPhase = MissionPhase.IDLE
-        self.home_position: Optional[HomePosition] = None
-        self.diving_pos: Optional[DivingPosition] = None
+        self.home_position: HomePosition | None = None
+        self.diving_pos: DivingPosition | None = None
         self.target_lat: float = 0.0
         self.target_lon: float = 0.0
 
@@ -96,7 +95,7 @@ class DiveMissionFSM:
 
         return self.diving_pos
 
-    def get_approach_setpoint(self) -> Optional[PositionSetpoint]:
+    def get_approach_setpoint(self) -> PositionSetpoint | None:
         if self.diving_pos is None:
             return None
         return PositionSetpoint(

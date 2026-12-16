@@ -1,6 +1,5 @@
-from dataclasses import dataclass
 import math
-from typing import Optional, Tuple
+from dataclasses import dataclass
 
 from px4_dive_recovery.g_load_estimator import GRAVITY, GLoadEstimator
 from px4_dive_recovery.schemas import (
@@ -29,17 +28,17 @@ class DiveRecoveryConfig:
 
 
 class DiveRecoveryController:
-    def __init__(self, config: Optional[DiveRecoveryConfig] = None):
+    def __init__(self, config: DiveRecoveryConfig | None = None):
         self.config = config if config is not None else DiveRecoveryConfig()
 
         self.recovery_yaw_rad = 0.0
         self.recovery_timer = 0.0
-        self.target_recovery_pitch: Optional[float] = None
+        self.target_recovery_pitch: float | None = None
         self.smoothed_target_g = 1.0
 
         self.g_estimator = GLoadEstimator()
 
-    def filter_g_load(self, ax: float, ay: float, az: float) -> Tuple[float, float]:
+    def filter_g_load(self, ax: float, ay: float, az: float) -> tuple[float, float]:
         g_raw = math.sqrt(ax**2 + ay**2 + az**2) / GRAVITY
         g_filtered = self.g_estimator.filter(ax, ay, az)
         return g_filtered, g_raw
@@ -75,8 +74,7 @@ class DiveRecoveryController:
             vehicle_state.vx**2 + vehicle_state.vy**2 + vehicle_state.vz**2
         )
         # Guard against division by zero at low airspeed
-        if true_speed < 10.0:
-            true_speed = 10.0
+        true_speed = max(true_speed, 10.0)
 
         if self.target_recovery_pitch is None:
             self.target_recovery_pitch = vehicle_state.pitch
@@ -120,8 +118,9 @@ class DiveRecoveryController:
 
         # Integrate pitch rate into attitude setpoint to avoid pitch-rate oscillation
         self.target_recovery_pitch += pitch_up_rate_deg * dt
-        if self.target_recovery_pitch > self.config.MAX_CLIMB_DEG:
-            self.target_recovery_pitch = self.config.MAX_CLIMB_DEG
+        self.target_recovery_pitch = min(
+            self.target_recovery_pitch, self.config.MAX_CLIMB_DEG
+        )
 
         target_pitch_rad = math.radians(self.target_recovery_pitch)
         current_timer = self.recovery_timer
@@ -198,11 +197,11 @@ class DiveRecoveryController:
 
     def global_to_local(
         self,
-        home_position: Optional[HomePosition],
+        home_position: HomePosition | None,
         lat_deg: float,
         lon_deg: float,
         alt_amsl: float,
-    ) -> Tuple[float, float, float]:
+    ) -> tuple[float, float, float]:
         if home_position is None:
             raise RuntimeError("Home position not available!")
 
@@ -225,7 +224,7 @@ class DiveRecoveryController:
         roll: float,
         pitch: float,
         yaw: float,
-    ) -> Tuple[float, float, float, float]:
+    ) -> tuple[float, float, float, float]:
         cy = math.cos(yaw * 0.5)
         sy = math.sin(yaw * 0.5)
         cp = math.cos(pitch * 0.5)
@@ -240,7 +239,7 @@ class DiveRecoveryController:
 
         return (qw, qx, qy, qz)
 
-    def quaternion_to_euler(self, q) -> Tuple[float, float, float]:
+    def quaternion_to_euler(self, q) -> tuple[float, float, float]:
         qw, qx, qy, qz = q
 
         sinr_cosp = 2 * (qw * qx + qy * qz)

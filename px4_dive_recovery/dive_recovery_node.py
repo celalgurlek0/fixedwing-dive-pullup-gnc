@@ -1,23 +1,13 @@
+import math
+import traceback
 from datetime import datetime
 from enum import Enum
-import math
 from math import nan
-import traceback
-from typing import Optional
 
 import pandas as pd
 import rclpy
-from rclpy.node import Node
-from rclpy.qos import (
-    QoSDurabilityPolicy,
-    QoSHistoryPolicy,
-    QoSProfile,
-    QoSReliabilityPolicy,
-    qos_profile_sensor_data,
-)
-
+from px4_msgs.msg import HomePosition as Px4HomePosition
 from px4_msgs.msg import (
-    HomePosition as Px4HomePosition,
     OffboardControlMode,
     TrajectorySetpoint,
     VehicleAcceleration,
@@ -27,6 +17,14 @@ from px4_msgs.msg import (
     VehicleCommandAck,
     VehicleGlobalPosition,
     VehicleLocalPosition,
+)
+from rclpy.node import Node
+from rclpy.qos import (
+    QoSDurabilityPolicy,
+    QoSHistoryPolicy,
+    QoSProfile,
+    QoSReliabilityPolicy,
+    qos_profile_sensor_data,
 )
 
 from px4_dive_recovery.dive_controller import DiveRecoveryConfig
@@ -138,7 +136,7 @@ class DiveRecoveryNode(Node):
 
         self.has_gps_fix = False
         self.node_state = NodeState.INIT
-        self.home_position: Optional[HomePosition] = None
+        self.home_position: HomePosition | None = None
         self.vehicle_state: VehicleState = VehicleState()
 
         self.config = DiveRecoveryConfig()

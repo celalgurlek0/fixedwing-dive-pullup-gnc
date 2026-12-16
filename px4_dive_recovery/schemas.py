@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
 
 
 @dataclass
@@ -85,9 +84,9 @@ class MissionStepOutput:
     phase: MissionPhase
     previous_phase: MissionPhase
     control_mode: ControlMode = ControlMode.NONE
-    position_setpoint: Optional[PositionSetpoint] = None
-    attitude_setpoint: Optional[AttitudeSetpoint] = None
-    recovery_output: Optional[RecoveryStepOutput] = None
+    position_setpoint: PositionSetpoint | None = None
+    attitude_setpoint: AttitudeSetpoint | None = None
+    recovery_output: RecoveryStepOutput | None = None
 
     @property
     def phase_changed(self) -> bool:
