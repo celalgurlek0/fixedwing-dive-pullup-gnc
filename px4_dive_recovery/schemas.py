@@ -2,25 +2,21 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-### Kalkış noktasını kaydeden veri yapısı
+
 @dataclass
 class HomePosition:
-    ### Klakış noktası
-    start_pos_lat_deg: float = 0.0
-    start_pos_lon_deg: float = 0.0
-    start_pos_alt_amsl: float = 0.0
+    lat_deg: float = 0.0
+    lon_deg: float = 0.0
+    alt_amsl: float = 0.0
 
 
-### Dalış başlangıç konumunu kaydeden veri yapısı
 @dataclass
 class DivingPosition:
-    ### Dalış noktası
-    diving_pos_n: float = 0.0
-    diving_pos_e: float = 0.0
-    diving_pos_d: float = 0.0
+    north: float = 0.0
+    east: float = 0.0
+    down: float = 0.0
 
 
-### Aracın mevcut özelliklerini tutan veri yapısı
 @dataclass
 class VehicleState:
     lat_deg: float = 0.0

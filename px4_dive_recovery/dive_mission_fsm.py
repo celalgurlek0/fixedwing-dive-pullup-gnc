@@ -18,8 +18,6 @@ from px4_dive_recovery.schemas import (
 
 
 class DiveMissionFSM:
-    """Saf Python dalış ve kurtarma görev durum makinesi (PX4 / ROS2 bağımsız)."""
-
     DEFAULT_LEVELING_TICKS = 20
     CLIMB_THRUST = 0.75
     LEVEL_THRUST = 0.75
@@ -80,7 +78,6 @@ class DiveMissionFSM:
         target_lat: float,
         target_lon: float,
     ) -> DivingPosition:
-        """Görevi başlatır, dalış başlangıç noktasını hesaplar ve yaklaşma fazına geçer."""
         self.home_position = home_position
         self.target_lat = target_lat
         self.target_lon = target_lon
@@ -103,9 +100,9 @@ class DiveMissionFSM:
         if self.diving_pos is None:
             return None
         return PositionSetpoint(
-            north=self.diving_pos.diving_pos_n,
-            east=self.diving_pos.diving_pos_e,
-            down=self.diving_pos.diving_pos_d,
+            north=self.diving_pos.north,
+            east=self.diving_pos.east,
+            down=self.diving_pos.down,
             yaw_rad=0.0,
         )
 
@@ -118,7 +115,6 @@ class DiveMissionFSM:
         )
 
     def step(self, vehicle_state: VehicleState, dt: float) -> MissionStepOutput:
-        """Mevcut araç durumuna göre bir kontrol adımı çalıştırır ve setpoint üretir."""
         previous_phase = self.phase
 
         match self.phase:
@@ -142,16 +138,16 @@ class DiveMissionFSM:
                 if self.controller.is_ready_to_dive(
                     self.home_position,
                     vehicle_state,
-                    self.diving_pos.diving_pos_n,
-                    self.diving_pos.diving_pos_e,
-                    self.diving_pos.diving_pos_d,
+                    self.diving_pos.north,
+                    self.diving_pos.east,
+                    self.diving_pos.down,
                 ):
                     self.diving_yaw = self.controller.compute_heading_to_target(
                         self.home_position,
                         vehicle_state,
                         self.target_lat,
                         self.target_lon,
-                        self.home_position.start_pos_alt_amsl,
+                        self.home_position.alt_amsl,
                     )
                     self.phase = MissionPhase.DIVING
 
