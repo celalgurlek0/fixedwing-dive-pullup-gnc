@@ -32,9 +32,12 @@ import numpy as np
 
 from px4_dive_recovery.dive_controller import (
     DiveRecoveryController,
+    KamikazeConfig,
+)
+
+from px4_dive_recovery.schemas import (
     DivingPosition,
     HomePosition,
-    KamikazeConfig,
     VehicleState,
 )
 
